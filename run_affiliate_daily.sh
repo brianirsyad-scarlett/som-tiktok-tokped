@@ -31,7 +31,7 @@ while { [[ -d /tmp/tokped_daily.lock ]] || [[ -d /tmp/tiktok_build_from_gcs.lock
 done
 
 echo "===== $(date '+%F %T')  starting affiliate export (days-back=$DAYS_BACK) ====="
-"$PY" -u affiliate_export.py --days-back "$DAYS_BACK"
+"$PY" -u affiliate_export.py --days-back "$DAYS_BACK" --download-timeout 5400   # 90 min cap, a stuck run must not sit for hours
 rc=$?
 
 # local copies are only a safety net (GCS is the archive)

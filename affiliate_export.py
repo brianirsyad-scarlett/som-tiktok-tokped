@@ -58,7 +58,7 @@ GCS_BUCKET_NAME = "bucket_som"
 GCS_AFFILIATE_PREFIX = "sales_parquet/raw/online/tiktok/affiliate"
 
 # Confirmed live 2026-09-28: Custom range's latest selectable day is (today - 2).
-FINALIZATION_LAG_DAYS = 2
+FINALIZATION_LAG_DAYS = 3  # 2 days on the site's own calendar, which is a day behind WIB before ~07:00 (2026-10-12: at 08:05 WIB it refused 10-10, latest selectable was 10-09)
 MONTH_NAV_MAX_CLICKS = 36
 
 
@@ -252,15 +252,26 @@ def trigger_all(driver, wait, dates):
     for tab_label, gcs_folder, _token in REPORT_TYPES:
         click_report_tab(driver, wait, tab_label)
         for d in dates:
-            try:
-                details = _details_container(driver)
-                select_custom_single_day(driver, wait, details, d)
-                panel = _active_tabpanel(driver)  # re-fetch, filter change can re-render the panel
-                click_export(driver, wait, panel)
-                triggered[gcs_folder].append(d)
-                print(f"Queued {tab_label} export for {d:%Y-%m-%d}")
-            except Exception as e:
-                print(f"WARNING: failed to queue {tab_label} export for {d:%Y-%m-%d}: {e}")
+            for attempt in range(1, 4):
+                try:
+                    details = _details_container(driver)
+                    select_custom_single_day(driver, wait, details, d)
+                    panel = _active_tabpanel(driver)  # re-fetch, filter change can re-render the panel
+                    click_export(driver, wait, panel)
+                    triggered[gcs_folder].append(d)
+                    print(f"Queued {tab_label} export for {d:%Y-%m-%d}")
+                    break
+                except Exception as e:
+                    print(f"WARNING: failed to queue {tab_label} export for {d:%Y-%m-%d} (attempt {attempt}/3): {e}")
+                    if attempt == 3:
+                        break
+                    # first load of the page sometimes has no readable calendar (2026-10-12): reload and retry
+                    try:
+                        driver.get(AFFILIATE_URL)
+                        time.sleep(3)
+                        click_report_tab(driver, wait, tab_label)
+                    except Exception as reload_err:
+                        print(f"WARNING: reload before retry failed: {reload_err}")
     return triggered
 
 
@@ -288,6 +299,8 @@ def download_ready(driver, wait, triggered, timeout=3600, poll_interval=20):
     pending = {folder: list(dates) for folder, dates in triggered.items() if dates}
     downloaded = {folder: [] for folder in triggered}
     clicked = {}  # (folder, date) -> before_names snapshot taken at click time
+    clicked_at = {}  # (folder, date) -> time of the most recent click
+    click_count = {}
 
     deadline = time.time() + timeout
     while any(pending.values()) and time.time() < deadline:
@@ -309,6 +322,13 @@ def download_ready(driver, wait, triggered, timeout=3600, poll_interval=20):
                     downloaded[gcs_folder].append((d, new_file))
                     dates.remove(d)
                     print(f"Downloaded {new_file}")
+                elif (time.time() - clicked_at[key] > RECLICK_AFTER_S and click_count[key] < MAX_CLICKS
+                      and not any(stub in n and n.endswith(".crdownload") for n in os.listdir(DOWNLOAD_DIR))):
+                    # 2026-10-12: a Video click was swallowed (no file, no partial download) and the
+                    # run then waited its whole 4h limit. Nothing is downloading, so click again.
+                    print(f"WARNING: no file and no download in progress {RECLICK_AFTER_S // 60} min after clicking "
+                          f"{stub} -- clicking Download again ({click_count[key]}/{MAX_CLICKS} so far)")
+                    del clicked[key]
 
             remaining = [d for d in dates if (gcs_folder, d) not in clicked]
             if not remaining:
@@ -365,6 +385,8 @@ def download_ready(driver, wait, triggered, timeout=3600, poll_interval=20):
                         os.makedirs(DOWNLOAD_DIR, exist_ok=True)
                         safe_click(driver, download_btns[0])
                         clicked[(gcs_folder, d)] = before
+                        clicked_at[(gcs_folder, d)] = time.time()
+                        click_count[(gcs_folder, d)] = click_count.get((gcs_folder, d), 0) + 1
                         print(f"Clicked Download for {stub} -- waiting for it to finish")
                     break
             time.sleep(0.5)
@@ -376,12 +398,28 @@ def download_ready(driver, wait, triggered, timeout=3600, poll_interval=20):
     return downloaded, still_pending
 
 
+RUN_START_EPOCH = time.time()
+RECLICK_AFTER_S = 420
+MAX_CLICKS = 3
+
+
 def _check_for_new_file(download_dir, before_names, expected_stub):
     """Non-blocking: is there already a new, size-stable file matching the
     stub? Two back-to-back listings a beat apart, not a long wait -- this
-    gets called every poll cycle instead of blocking once."""
-    after = set(os.listdir(download_dir))
-    new_names = [n for n in (after - before_names) if expected_stub in n and not n.endswith((".crdownload", ".tmp"))]
+    gets called every poll cycle instead of blocking once.
+    "New" = absent from the before-click listing OR written since this run started
+    (2026-10-12: a Products file landed on disk but was missed, so the run reported
+    it as never finished)."""
+    new_names = []
+    for n in os.listdir(download_dir):
+        if expected_stub not in n or n.endswith((".crdownload", ".tmp")):
+            continue
+        try:
+            fresh = os.path.getmtime(os.path.join(download_dir, n)) >= RUN_START_EPOCH
+        except OSError:
+            continue
+        if n not in before_names or fresh:
+            new_names.append(n)
     if not new_names:
         return None
     name = new_names[0]
