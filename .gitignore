@@ -1,0 +1,14 @@
+# runtime data / state -- never commit
+browser_profile/
+exports/
+affiliate_exports/
+build/
+__pycache__/
+*.pyc
+*.png
+*.log
+.tiktok_publish_state.json
+.tokopedia.env
+*.json.key
+*service-account*.json
+.DS_Store
