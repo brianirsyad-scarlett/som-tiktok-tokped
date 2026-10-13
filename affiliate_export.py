@@ -383,7 +383,13 @@ def download_ready(driver, wait, triggered, timeout=3600, poll_interval=20):
                     if download_btns:
                         before = set(os.listdir(DOWNLOAD_DIR)) if os.path.isdir(DOWNLOAD_DIR) else set()
                         os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-                        safe_click(driver, download_btns[0])
+                        try:
+                            safe_click(driver, download_btns[0])
+                        except StaleElementReferenceException:
+                            # 2026-10-13 04:34: the panel re-rendered between find and click and killed the
+                            # whole scheduled run. Nothing was clicked, so just try again next poll.
+                            print(f"WARNING: Download button for {stub} went stale before the click -- will retry next poll")
+                            break
                         clicked[(gcs_folder, d)] = before
                         clicked_at[(gcs_folder, d)] = time.time()
                         click_count[(gcs_folder, d)] = click_count.get((gcs_folder, d), 0) + 1
