@@ -282,3 +282,8 @@ Change the run time by editing the `Hour`/`Minute` in the `.plist`, then
 - **Affiliate export:** `run_affiliate_daily.sh` (launchd `com.salesops.affiliate-daily`, 04:30) runs
   `affiliate_export.py --days-back 7`; exits non-zero if anything queued was not downloaded/uploaded.
 - `launchd/` holds copies of the LaunchAgent plists (install to `~/Library/LaunchAgents/`).
+
+- **Watchdog (2026-11-02):** `pipeline_watchdog.py` (launchd `com.salesops.pipeline-watchdog`, 07:30 daily) checks that
+  TikTok, Shopee, Anchanto and affiliate data in GCS is fresh and the disk is not full. On a problem it shows a macOS
+  notification and writes `~/Desktop/PIPELINE_ALERT.txt` (deleted again when everything is fine); log in
+  `~/Library/Logs/pipeline-watchdog.log`. It does not depend on the jobs themselves, so it also catches jobs that never start.
