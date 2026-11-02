@@ -58,7 +58,8 @@ def fresh_export_dirs():
     out = []
     for d in sorted(glob.glob(os.path.join(EXPORTS_DIR, "2*_*"))):
         base = os.path.basename(d)
-        if base[:10] >= cutoff and len([f for f in os.listdir(d) if f.endswith(".csv")]) >= 40:
+        # any run with files counts (2026-11-02: one night's export came in two partial runs); gaps are caught below
+        if base[:10] >= cutoff and any(f.endswith(".csv") for f in os.listdir(d)):
             out.append(d)
     return out
 
@@ -93,7 +94,7 @@ def main():
 
     exports = fresh_export_dirs()
     if not exports:
-        die("no export run with >=40 CSVs in the last 3 days under " + EXPORTS_DIR)
+        die("no export run with CSVs in the last 3 days under " + EXPORTS_DIR)
     log("using export runs:", [os.path.basename(e) for e in exports])
 
     sources = {}  # key YYYY_MM_DD -> (kind, ref)

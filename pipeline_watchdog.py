@@ -95,6 +95,16 @@ def main():
         problems.append(f"Affiliate files are stale (newest day {newest_aff or 'none'}); usually the same expired "
                         f"Tokopedia login: {TOKPED_LOGIN}")
 
+    newest_traffic = ""
+    for blob in client.list_blobs(BUCKET, prefix="sales_marketplace/tiktok/product_traffic/Products/"):
+        m = re.search(r"Product_Analysis_(\d{8})-", blob.name)
+        if m:
+            newest_traffic = max(newest_traffic, m.group(1))
+    if not newest_traffic or (NOW.date() - datetime.datetime.strptime(newest_traffic, "%Y%m%d").date()).days > 5:
+        problems.append(f"TikTok product-traffic files are stale (newest day {newest_traffic or 'none'}). Nothing on this Mac "
+                        "produces them -- check whatever uploads Product_Analysis_*.xlsx to "
+                        "gs://bucket_som/sales_marketplace/tiktok/product_traffic/Products/")
+
     free_gb = shutil.disk_usage("/").free / 1024 ** 3
     if free_gb < 5:
         problems.append(f"Only {free_gb:.1f} GB of disk left on this Mac")
