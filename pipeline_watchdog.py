@@ -137,5 +137,27 @@ def main():
     return 1
 
 
+def alert_cannot_run(exc):
+    """2026-11-09: DNS was down 00:00-08:20 and the watchdog died with a traceback at 07:30 -- silent exactly when needed."""
+    stamp = datetime.datetime.now().strftime("%F %T")
+    text = (f"Pipeline alert {stamp}\n\n* The watchdog could not check the pipelines: {type(exc).__name__}: {str(exc)[:200]}\n"
+            "  Most likely this Mac has no internet/DNS right now, so the nightly jobs probably failed too.\n")
+    for path in (ALERT_FILE, os.path.expanduser("~/PIPELINE_ALERT.txt")):
+        try:
+            open(path, "w").write(text)
+            break
+        except OSError:
+            continue
+    with open(LOG, "a") as f:
+        f.write(f"{stamp}  watchdog could not run: {type(exc).__name__}: {str(exc)[:200]}\n")
+    subprocess.run(["osascript", "-e",
+                    'display notification "The watchdog could not run -- probably no internet on this Mac. Details: ~/Desktop/PIPELINE_ALERT.txt" '
+                    'with title "SOM pipelines need attention" sound name "Basso"'], capture_output=True)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as e:  # noqa: BLE001 -- anything, incl. network errors from the GCS client
+        alert_cannot_run(e)
+        sys.exit(2)
