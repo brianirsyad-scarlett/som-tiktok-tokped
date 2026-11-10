@@ -101,9 +101,9 @@ def main():
         if m:
             newest_traffic = max(newest_traffic, m.group(1))
     if not newest_traffic or (NOW.date() - datetime.datetime.strptime(newest_traffic, "%Y%m%d").date()).days > 5:
-        problems.append(f"TikTok product-traffic files are stale (newest day {newest_traffic or 'none'}). Nothing on this Mac "
-                        "produces them -- check whatever uploads Product_Analysis_*.xlsx to "
-                        "gs://bucket_som/sales_marketplace/tiktok/product_traffic/Products/")
+        problems.append(f"TikTok product-traffic files are stale (newest day {newest_traffic or 'none'}). Produced nightly by "
+                        "product_traffic_export.py (launchd com.salesops.product-traffic-daily, 06:20) -- check "
+                        "~/Library/Logs/product-traffic-daily.log; an expired Tokopedia login is the usual cause: " + TOKPED_LOGIN)
 
     free_gb = shutil.disk_usage("/").free / 1024 ** 3
     if free_gb < 5:

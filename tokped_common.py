@@ -104,6 +104,29 @@ def wait_clickable(driver, wait, locator):
     return wait.until(_predicate)
 
 
+def _chromedriver_path():
+    """webdriver_manager asks googlechromelabs.github.io for the latest version on every start. On 2026-11-09 the
+    Mac's DNS flapped for hours and every nightly export died right there ('Could not reach host. Are you
+    offline?'). If that lookup fails, fall back to the newest already-downloaded driver for Chrome's major version."""
+    try:
+        return ChromeDriverManager().install()
+    except Exception as first_err:  # noqa: BLE001
+        import glob
+        import subprocess
+        try:
+            out = subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--version"],
+                                 capture_output=True, text=True, timeout=20).stdout
+            major = out.strip().split()[-1].split(".")[0]
+        except Exception:  # noqa: BLE001
+            major = ""
+        cands = sorted(glob.glob(os.path.expanduser(f"~/.wdm/drivers/chromedriver/*/{major}.*/*/chromedriver")))
+        if not cands:
+            raise first_err
+        print(f"WARNING: could not look up the chromedriver version ({type(first_err).__name__}); "
+              f"using the cached {cands[-1]}", flush=True)
+        return cands[-1]
+
+
 def build_driver(download_dir=None):
     options = webdriver.ChromeOptions()
     options.add_argument(f"--user-data-dir={PROFILE_DIR}")
@@ -122,7 +145,7 @@ def build_driver(download_dir=None):
             "safebrowsing.enabled": True,
         })
 
-    driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)
+    driver = webdriver.Chrome(service=Service(_chromedriver_path()), options=options)
     driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
     if download_dir:

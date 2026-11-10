@@ -12,3 +12,4 @@ __pycache__/
 *.json.key
 *service-account*.json
 .DS_Store
+product_traffic_exports/

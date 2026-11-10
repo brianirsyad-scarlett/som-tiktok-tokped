@@ -281,6 +281,14 @@ Change the run time by editing the `Hour`/`Minute` in the `.plist`, then
   already-queued reports without re-queuing them.
 - **Affiliate export:** `run_affiliate_daily.sh` (launchd `com.salesops.affiliate-daily`, 04:30) runs
   `affiliate_export.py --days-back 7`; exits non-zero if anything queued was not downloaded/uploaded.
+- **Product-traffic export (2026-11-10):** `run_product_traffic_daily.sh` (launchd `com.salesops.product-traffic-daily`,
+  06:20) runs `product_traffic_export.py`: Seller Center > Analytics > Product analytics > Detail > By product > Export,
+  one day at a time (the page ignores a single-day range in the URL, so the date picker's "Day" tab is driven), checks
+  that the file's "Analysis date" equals the requested day, and uploads `Product_Analysis_YYYYMMDD-YYYYMMDD.xlsx` to
+  `gs://bucket_som/sales_marketplace/tiktok/product_traffic/Products/`; `bucket_scripts/product_traffic/5_product_traffic_csv_gcp.py`
+  merges them into `Product_Traffic.csv` (BigQuery external table `raw_online_marketplace_tiktok_product_traffic`).
+  Default window = the last 2 finished days; backfill: `--start 2026-10-12 --end 2026-11-09`. Impression/CTR columns get
+  restated by TikTok after the day, so a re-export weeks later differs slightly from the first one (GMV/orders match).
 - `launchd/` holds copies of the LaunchAgent plists (install to `~/Library/LaunchAgents/`).
 
 - **Watchdog (2026-11-02):** `pipeline_watchdog.py` (launchd `com.salesops.pipeline-watchdog`, 07:30 daily) checks that
