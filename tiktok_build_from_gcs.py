@@ -149,7 +149,14 @@ def main():
         if not batch:
             return
         combined = pd.concat(batch, ignore_index=True)[final_cols]
+        # 2026-11-12: a batch of only the newest days had RTS/Shipped/Delivered Time completely empty, which pandas
+        # types as datetime64[s] while the file was started as [us] -> "Table schema does not match" and no publish.
+        for col in combined.columns:
+            if str(combined[col].dtype).startswith("datetime64") and str(combined[col].dtype) != "datetime64[us]":
+                combined[col] = combined[col].astype("datetime64[us]")
         table = pa.Table.from_pandas(combined, preserve_index=False)
+        if writer is not None and table.schema != writer.schema:
+            table = table.cast(writer.schema)
         if writer is None:
             writer = pq.ParquetWriter(tmp_out, table.schema, compression="zstd")
         writer.write_table(table)
