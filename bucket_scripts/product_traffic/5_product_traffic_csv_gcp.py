@@ -15,7 +15,7 @@ BUCKET_NAME = "bucket_som"
 
 # Seller Center > Analytics > Product analytics > Detail > By product > Export
 # One file per day, named Product_Analysis_YYYYMMDD-YYYYMMDD.xlsx
-SOURCE_PREFIX = "sales_marketplace/tiktok/product_traffic/Products/"
+SOURCE_PREFIX = os.environ.get("PRODUCT_TRAFFIC_SOURCE_PREFIX", "sales_marketplace/tiktok/product_traffic/Products/")
 OUTPUT_BLOB = "sales_marketplace/tiktok/product_traffic/Product_Traffic.csv"
 
 # Export layout: row 1 "Analysis date", row 3 channel group, row 4 metric, data from row 5

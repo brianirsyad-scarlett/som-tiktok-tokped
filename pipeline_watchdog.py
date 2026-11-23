@@ -96,7 +96,7 @@ def main():
                         f"Tokopedia login: {TOKPED_LOGIN}")
 
     newest_traffic = ""
-    for blob in client.list_blobs(BUCKET, prefix="sales_marketplace/tiktok/product_traffic/Products/"):
+    for blob in client.list_blobs(BUCKET, prefix="sales_parquet/raw/online/data_product/scarlett/tiktok/"):
         m = re.search(r"Product_Analysis_(\d{8})-", blob.name)
         if m:
             newest_traffic = max(newest_traffic, m.group(1))

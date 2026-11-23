@@ -285,7 +285,7 @@ Change the run time by editing the `Hour`/`Minute` in the `.plist`, then
   06:20) runs `product_traffic_export.py`: Seller Center > Analytics > Product analytics > Detail > By product > Export,
   one day at a time (the page ignores a single-day range in the URL, so the date picker's "Day" tab is driven), checks
   that the file's "Analysis date" equals the requested day, and uploads `Product_Analysis_YYYYMMDD-YYYYMMDD.xlsx` to
-  `gs://bucket_som/sales_marketplace/tiktok/product_traffic/Products/`; `bucket_scripts/product_traffic/5_product_traffic_csv_gcp.py`
+  `gs://bucket_som/sales_parquet/raw/online/data_product/scarlett/tiktok/` (moved there 2026-11-23; was `sales_marketplace/tiktok/product_traffic/Products/`); `bucket_scripts/product_traffic/5_product_traffic_csv_gcp.py`
   merges them into `Product_Traffic.csv` (BigQuery external table `raw_online_marketplace_tiktok_product_traffic`).
   Default window = the last 2 finished days; backfill: `--start 2026-10-12 --end 2026-11-09`. Impression/CTR columns get
   restated by TikTok after the day, so a re-export weeks later differs slightly from the first one (GMV/orders match).

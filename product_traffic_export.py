@@ -1,7 +1,7 @@
 """Daily TikTok Shop product-traffic export (Seller Center > Analytics > Product analytics > Detail > By product > Export).
 
 One xlsx per day, named Product_Analysis_YYYYMMDD-YYYYMMDD.xlsx, uploaded to
-gs://bucket_som/sales_marketplace/tiktok/product_traffic/Products/ -- the folder the in-bucket
+gs://bucket_som/sales_parquet/raw/online/data_product/scarlett/tiktok/ (was .../sales_marketplace/tiktok/product_traffic/Products/) -- the folder the in-bucket
 5_product_traffic_csv_gcp.py (see bucket_scripts/) merges into Product_Traffic.csv, which BigQuery's
 raw_online_marketplace_tiktok_product_traffic reads. Nothing on this Mac produced these files before
 (stale since 2026-10-11, noticed by the watchdog on 2026-11-02).
@@ -37,7 +37,7 @@ DOWNLOAD_DIR = os.path.join(HERE, "product_traffic_exports")
 RAW_DIR = os.path.join(DOWNLOAD_DIR, "_incoming")
 PAGE = "https://seller-id.tokopedia.com/compass/product-analysis?shop_region=ID&platform_data_source=shop"
 BUCKET = "bucket_som"
-PREFIX = "sales_marketplace/tiktok/product_traffic/Products/"
+PREFIX = "sales_parquet/raw/online/data_product/scarlett/tiktok/"  # changed 2026-11-23 from sales_marketplace/tiktok/product_traffic/Products/ (per the data owner)
 MIN_ROWS = 50  # a normal day has thousands of product rows; a near-empty file means the page did not load data
 
 
@@ -191,7 +191,8 @@ def rebuild_csv():
     """Product_Traffic.csv is a merge of every daily xlsx; nothing else was found that triggers it, so do it here (idempotent)."""
     import subprocess
     script = os.path.join(HERE, "bucket_scripts", "product_traffic", "5_product_traffic_csv_gcp.py")
-    r = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=1800)
+    env = dict(os.environ, PRODUCT_TRAFFIC_SOURCE_PREFIX=PREFIX)
+    r = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=1800, env=env)
     tail = "\n".join(r.stdout.strip().splitlines()[-6:])
     log(f"Product_Traffic.csv rebuild exit={r.returncode}\n{tail}")
     return r.returncode == 0
