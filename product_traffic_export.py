@@ -14,7 +14,7 @@ which is checked against the requested day before anything is uploaded.
     python3 product_traffic_export.py                       # yesterday + the day before (nightly default)
     python3 product_traffic_export.py --dates 2026-10-12,2026-10-13
     python3 product_traffic_export.py --start 2026-10-12 --end 2026-11-09
-    add --no-upload to only download; --no-rebuild to skip rebuilding Product_Traffic.csv
+    add --no-upload to only download; --rebuild to also rebuild Product_Traffic.csv (off by default)
 Exit code 1 if any requested day failed.
 """
 import argparse
@@ -204,7 +204,8 @@ def parse_args():
     ap.add_argument("--start")
     ap.add_argument("--end")
     ap.add_argument("--no-upload", action="store_true")
-    ap.add_argument("--no-rebuild", action="store_true")
+    ap.add_argument("--rebuild", action="store_true", help="also rebuild Product_Traffic.csv (off by default since 2026-11-30: the data owner moved the folder and builds data_product_scarlett.csv herself)")
+    ap.add_argument("--no-rebuild", action="store_true", help="(kept for old callers; rebuild is already off)")
     return ap.parse_args()
 
 
@@ -245,7 +246,7 @@ def main():
         for name, err in bad:
             log(f"UPLOAD FAILED {name}: {err}")
             failed.append(name)
-        if done and not args.no_rebuild:
+        if done and args.rebuild and not args.no_rebuild:
             if not rebuild_csv():
                 failed.append("Product_Traffic.csv rebuild")
     if failed:
