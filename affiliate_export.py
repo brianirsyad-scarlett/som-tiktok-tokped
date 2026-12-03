@@ -437,6 +437,25 @@ def _check_for_new_file(download_dir, before_names, expected_stub):
     return None
 
 
+def _days_in_gcs():
+    """{gcs_folder: set of filenames} already in the affiliate GCS folders, or None if GCS can't be read."""
+    os.environ.setdefault(
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        os.path.expanduser("~/.config/gcloud/keys/odoo-service-account.json"),
+    )
+    try:
+        from google.cloud import storage
+        bucket = storage.Client().bucket(GCS_BUCKET_NAME)
+        out = {}
+        for _label, folder, _token in REPORT_TYPES:
+            prefix = f"{GCS_AFFILIATE_PREFIX}/{folder}/"
+            out[folder] = {b.name[len(prefix):] for b in bucket.list_blobs(prefix=prefix, timeout=120)}
+        return out
+    except Exception as e:  # noqa: BLE001
+        print(f"WARNING: could not list GCS to check for older copies: {e}")
+        return None
+
+
 def upload_downloaded_to_gcs(downloaded):
     """Uploads every successfully-downloaded file to
     gs://bucket_som/sales_parquet/raw/online/tiktok/affiliate/<gcs_folder>/<filename>,
@@ -539,11 +558,25 @@ def main():
     if total_triggered < len(dates) * len(REPORT_TYPES):
         problems.append(f"only {total_triggered}/{len(dates) * len(REPORT_TYPES)} exports queued")
     print(f"\n{total_downloaded} file(s) downloaded to {DOWNLOAD_DIR}")
+    # 2026-12-03: Affiliate Center leaves a few reports "generating" forever most nights, but every day is
+    # re-exported on each of the 7 nightly runs, so a day that hangs tonight is normally already in GCS from
+    # an earlier night (Oct 1 - Nov 30 had no gaps). Only a day with NO file in GCS at all counts as failed.
+    already_in_gcs = _days_in_gcs()
     for folder, dates_missing in pending.items():
         if dates_missing:
             print(f"WARNING: {folder}: {len(dates_missing)} date(s) never finished generating: "
                   f"{', '.join(d.strftime('%Y-%m-%d') for d in dates_missing)}")
-            problems.append(f"{folder}: {len(dates_missing)} date(s) never finished")
+            if already_in_gcs is None:
+                problems.append(f"{folder}: {len(dates_missing)} date(s) never finished (GCS not checked)")
+                continue
+            token = {rt[1]: rt[2] for rt in REPORT_TYPES}[folder]
+            gaps = [d for d in dates_missing
+                    if _expected_filename_stub(token, d) + ".xlsx" not in already_in_gcs.get(folder, set())]
+            if gaps:
+                problems.append(f"{folder}: {len(gaps)} date(s) missing from GCS: "
+                                f"{', '.join(d.strftime('%Y-%m-%d') for d in gaps)}")
+            else:
+                print(f"  ({folder}: all of these are already in GCS from an earlier night -- kept the older copy)")
 
     if total_downloaded:
         print(f"\nUploading {total_downloaded} file(s) to GCS...")

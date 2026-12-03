@@ -2,8 +2,8 @@
 # Nightly TikTok product-traffic export (Seller Center > Product analytics > By product), meant to run
 # from launchd (com.salesops.product-traffic-daily). One xlsx per day for the last 2 finished days (+ any
 # days passed via PRODUCT_TRAFFIC_ARGS), uploaded to
-#   gs://bucket_som/sales_marketplace/tiktok/product_traffic/Products/
-# then Product_Traffic.csv is rebuilt for the BigQuery external table. Exit non-zero if any day failed.
+#   gs://bucket_som/sales_parquet/raw/online/data_product/scarlett/tiktok/
+# Exit non-zero if any day failed. Also retries the TikTok orders OneDrive copy (onedrive_sync_tiktok.py).
 set -uo pipefail
 
 DIR="$HOME/tokopedia-automation"
@@ -32,6 +32,9 @@ echo "===== $(date '+%F %T')  starting product-traffic export ====="
 # shellcheck disable=SC2086
 "$PY" -u product_traffic_export.py ${PRODUCT_TRAFFIC_ARGS:-}
 rc=$?
+
+# Second chance for last night's TikTok order CSVs -> OneDrive (best effort, does not change rc).
+"$PY" onedrive_sync_tiktok.py || echo "WARNING: OneDrive copy of TikTok orders still behind"
 
 find "$DIR/product_traffic_exports" -maxdepth 1 -type f -name '*.xlsx' -mtime +14 -delete 2>/dev/null
 

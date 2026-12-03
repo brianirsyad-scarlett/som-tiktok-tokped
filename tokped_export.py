@@ -276,100 +276,109 @@ def trigger_all_exports(driver, wait, dates):
     main_handle = driver.current_window_handle
     last_used_minute = None  # see the wait-for-minute-rollover note below
 
-    for single_date in sorted(dates):
-        formatted_date_log = single_date.strftime("%d %B %Y")
-        print(f"\n--- Triggering export for: {formatted_date_log} ---")
+    # 2026-12-03: a day now and then gets no history row within the wait (Oct 19 on 12-01, Nov 26 on 12-03),
+    # which failed the whole night. Days that miss get one more pass after the rest are queued.
+    to_queue = sorted(dates)
+    for pass_no in (1, 2):
+        for single_date in to_queue:
+            formatted_date_log = single_date.strftime("%d %B %Y")
+            print(f"\n--- Triggering export for: {formatted_date_log} ---")
 
-        try:
-            if len(driver.window_handles) > 1:
-                close_stray_windows(driver, main_handle)
+            try:
+                if len(driver.window_handles) > 1:
+                    close_stray_windows(driver, main_handle)
 
-            print("Opening Filter panel...")
-            filter_btn = wait_clickable(
-                driver, wait,
-                (By.XPATH, "//span[text()='Filter'] | //*[contains(@class, 'sc-fnVmsx') and text()='Filter']"),
-            )
-            safe_click(driver, filter_btn)
-            time.sleep(1)
+                print("Opening Filter panel...")
+                filter_btn = wait_clickable(
+                    driver, wait,
+                    (By.XPATH, "//span[text()='Filter'] | //*[contains(@class, 'sc-fnVmsx') and text()='Filter']"),
+                )
+                safe_click(driver, filter_btn)
+                time.sleep(1)
 
-            print("Opening Date Picker...")
-            from_input = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'input[placeholder="From"]'))
-            safe_click(driver, from_input)
-            time.sleep(1)
+                print("Opening Date Picker...")
+                from_input = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'input[placeholder="From"]'))
+                safe_click(driver, from_input)
+                time.sleep(1)
 
-            navigate_to_target_month(driver, single_date)
+                navigate_to_target_month(driver, single_date)
 
-            day_cell = None
-            for _ in range(10):
-                day_cell = find_day_cell(driver, single_date)
-                if day_cell is not None:
-                    break
+                day_cell = None
+                for _ in range(10):
+                    day_cell = find_day_cell(driver, single_date)
+                    if day_cell is not None:
+                        break
+                    time.sleep(0.3)
+                if day_cell is None:
+                    raise RuntimeError(f"Could not find the day cell for {single_date:%Y-%m-%d} in the date picker")
+
+                safe_click(driver, day_cell)
                 time.sleep(0.3)
-            if day_cell is None:
-                raise RuntimeError(f"Could not find the day cell for {single_date:%Y-%m-%d} in the date picker")
+                # Re-find rather than reuse the same reference -- selecting a date
+                # can cause a re-render that leaves the old element stale.
+                day_cell = find_day_cell(driver, single_date) or day_cell
+                safe_click(driver, day_cell)
+                time.sleep(0.5)
 
-            safe_click(driver, day_cell)
-            time.sleep(0.3)
-            # Re-find rather than reuse the same reference -- selecting a date
-            # can cause a re-render that leaves the old element stale.
-            day_cell = find_day_cell(driver, single_date) or day_cell
-            safe_click(driver, day_cell)
-            time.sleep(0.5)
+                print("Applying filter...")
+                apply_btn = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="apply"]'))
+                safe_click(driver, apply_btn)
+                time.sleep(2)
 
-            print("Applying filter...")
-            apply_btn = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="apply"]'))
-            safe_click(driver, apply_btn)
-            time.sleep(2)
+                print("Opening Export panel (export_entry)...")
+                export_entry_btn = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="export_entry"]'))
+                safe_click(driver, export_entry_btn)
+                time.sleep(1.5)
 
-            print("Opening Export panel (export_entry)...")
-            export_entry_btn = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="export_entry"]'))
-            safe_click(driver, export_entry_btn)
-            time.sleep(1.5)
+                # Snapshot the history list now that the panel (and its
+                # pre-existing rows) is actually open and rendered -- snapshotting
+                # before the panel opens sees ~0 rows, which would make every
+                # pre-existing row look "new" below.
+                before_names = {r["name"] for r in driver.execute_script(ALL_ROWS_JS)}
 
-            # Snapshot the history list now that the panel (and its
-            # pre-existing rows) is actually open and rendered -- snapshotting
-            # before the panel opens sees ~0 rows, which would make every
-            # pre-existing row look "new" below.
-            before_names = {r["name"] for r in driver.execute_script(ALL_ROWS_JS)}
+                # Tokopedia's own report filename only has MINUTE granularity
+                # (e.g. "All order-2026-09-16-17:01.csv") and carries no other
+                # identifying info -- two days triggered inside the same clock
+                # minute get the literally identical, indistinguishable filename
+                # (confirmed live: two separate DOM rows with the same text).
+                # Since that name is the only handle Phase 2 has to click the
+                # right row -- including on a completely fresh page load via
+                # --resume-dir, where no DOM/JS state from this run survives --
+                # the only reliable fix is to never let two days share a minute.
+                if last_used_minute == datetime.now().strftime("%H:%M"):
+                    while datetime.now().strftime("%H:%M") == last_used_minute:
+                        time.sleep(1)
 
-            # Tokopedia's own report filename only has MINUTE granularity
-            # (e.g. "All order-2026-09-16-17:01.csv") and carries no other
-            # identifying info -- two days triggered inside the same clock
-            # minute get the literally identical, indistinguishable filename
-            # (confirmed live: two separate DOM rows with the same text).
-            # Since that name is the only handle Phase 2 has to click the
-            # right row -- including on a completely fresh page load via
-            # --resume-dir, where no DOM/JS state from this run survives --
-            # the only reliable fix is to never let two days share a minute.
-            if last_used_minute == datetime.now().strftime("%H:%M"):
-                while datetime.now().strftime("%H:%M") == last_used_minute:
-                    time.sleep(1)
+                print("Clicking Export (queues the report)...")
+                export_confirm_btn = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="export"]'))
+                safe_click(driver, export_confirm_btn)
 
-            print("Clicking Export (queues the report)...")
-            export_confirm_btn = wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="export"]'))
-            safe_click(driver, export_confirm_btn)
+                new_name = None
+                deadline = time.time() + 30
+                while time.time() < deadline:
+                    rows = driver.execute_script(ALL_ROWS_JS)
+                    new_rows = [r["name"] for r in rows if r["name"] not in before_names]
+                    if new_rows:
+                        new_name = new_rows[0]
+                        break
+                    time.sleep(0.3)
 
-            new_name = None
-            deadline = time.time() + 15
-            while time.time() < deadline:
-                rows = driver.execute_script(ALL_ROWS_JS)
-                new_rows = [r["name"] for r in rows if r["name"] not in before_names]
-                if new_rows:
-                    new_name = new_rows[0]
-                    break
-                time.sleep(0.3)
+                if not new_name:
+                    raise RuntimeError("Export queued but no new report row appeared in history within 30s")
 
-            if not new_name:
-                raise RuntimeError("Export queued but no new report row appeared in history within 15s")
+                triggered[single_date] = new_name
+                last_used_minute = datetime.now().strftime("%H:%M")
+                print(f"Queued export for {formatted_date_log} -> {new_name}")
+                time.sleep(1)  # brief pacing buffer before the next trigger
 
-            triggered[single_date] = new_name
-            last_used_minute = datetime.now().strftime("%H:%M")
-            print(f"Queued export for {formatted_date_log} -> {new_name}")
-            time.sleep(1)  # brief pacing buffer before the next trigger
+            except Exception as day_err:
+                print(f"WARNING: failed to queue export for {formatted_date_log}: {day_err}")
+                continue
 
-        except Exception as day_err:
-            print(f"WARNING: failed to queue export for {formatted_date_log}: {day_err}")
-            continue
+        to_queue = [d for d in sorted(dates) if d not in triggered]
+        if not to_queue or pass_no == 2:
+            break
+        print(f"\nRetrying {len(to_queue)} day(s) that did not queue: {', '.join(f'{d:%Y-%m-%d}' for d in to_queue)}")
 
     return triggered
 
@@ -490,19 +499,27 @@ def _save_pending_map(run_dir, triggered_map, pending_dates):
         json.dump(remaining, f, indent=2)
 
 
-def _copy_to_onedrive_with_retry(src, dest, attempts=5, delay=3):
-    """shutil.copy2 into the OneDrive folder occasionally hits
-    'OSError: [Errno 11] Resource deadlock avoided' -- OneDrive's sync daemon
-    transiently locking the destination file. That's not fatal, just needs a
-    moment to clear, but an unhandled OSError here used to crash the whole
-    run (losing every other day's copy, and skipping the chained TikTok
-    parquet rebuild) even though every day had already downloaded fine."""
+def _copy_to_onedrive_with_retry(src, dest, attempts=5, delay=5):
+    """Copy into the OneDrive folder without writing into the existing file.
+
+    'OSError: [Errno 11] Resource deadlock avoided' (EDEADLK) comes from the File Provider when
+    the destination is a cloud-only ("dataless") placeholder: writing into it makes OneDrive
+    download it first. Since ~2026-10-20 every nightly overwrite failed this way (only the one
+    brand-new file copied, 1/46). 2026-12-03: write a temp file next to it and os.replace() it over
+    the placeholder instead, so the old content is never opened."""
+    tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.tmp")
     for attempt in range(1, attempts + 1):
         try:
-            shutil.copy2(src, dest)
+            shutil.copyfile(src, tmp)
+            shutil.copystat(src, tmp)
+            os.replace(tmp, dest)
             return True
         except OSError as e:
             print(f"WARNING: copy attempt {attempt}/{attempts} failed for {os.path.basename(dest)}: {e}")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
             if attempt < attempts:
                 time.sleep(delay)
     print(f"ERROR: giving up copying {os.path.basename(dest)} to OneDrive after {attempts} attempts -- still in {os.path.dirname(src)}")
@@ -515,11 +532,21 @@ def _finish(run_dir, downloaded, pending, not_triggered=0):
     if downloaded:
         os.makedirs(ONEDRIVE_EXPORT_DIR, exist_ok=True)
         copied = 0
+        failed_in_a_row = 0
         for name in downloaded.values():
+            if failed_in_a_row >= 3:
+                print(f"OneDrive is not taking writes right now -- skipping the rest; onedrive_sync_tiktok.py copies them later")
+                break
             dest = os.path.join(ONEDRIVE_EXPORT_DIR, name)
             if _copy_to_onedrive_with_retry(os.path.join(run_dir, name), dest):
-                tag_finder_file(dest)  # shutil.copy2 should carry the xattr over, but don't rely on it
+                try:
+                    tag_finder_file(dest)
+                except Exception:
+                    pass
                 copied += 1
+                failed_in_a_row = 0
+            else:
+                failed_in_a_row += 1
         print(f"Copied {copied}/{len(downloaded)} file(s) to {ONEDRIVE_EXPORT_DIR}")
 
     # Anything else sitting in run_dir is a report we did NOT ask for (e.g. an

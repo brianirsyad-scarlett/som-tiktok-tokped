@@ -167,11 +167,11 @@ def _is_on_login_page(driver):
     # Path-based check -- the login page's own redirect_url query param embeds
     # the string "homepage", so a naive substring check on the full URL false-
     # positives as "logged in" while still sitting on /account/login.
-    return urlparse(driver.current_url).path.startswith("/account/login")
+    return urlparse(driver.current_url or "").path.startswith("/account/login")
 
 
 def _is_on_homepage(driver):
-    return urlparse(driver.current_url).path.startswith("/homepage")
+    return urlparse(driver.current_url or "").path.startswith("/homepage")  # current_url can be None (window closed) -> urlparse gives bytes
 
 
 def _try_otp_autofill(driver, wait, since_ts):

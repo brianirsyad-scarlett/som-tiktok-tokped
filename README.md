@@ -281,6 +281,7 @@ Change the run time by editing the `Hour`/`Minute` in the `.plist`, then
   already-queued reports without re-queuing them.
 - **Affiliate export:** `run_affiliate_daily.sh` (launchd `com.salesops.affiliate-daily`, 04:30) runs
   `affiliate_export.py --days-back 7`; exits non-zero if anything queued was not downloaded/uploaded.
+- **Failure fixes (2026-12-03):** `tokped_export.py` waits 30 s for each queued report row and gives days that did not queue a second pass; OneDrive copies go through a temp file + `os.replace` (overwriting cloud-only placeholders failed with EDEADLK most nights), and `onedrive_sync_tiktok.py` catches up anything still behind (after the nightly run and at 06:20). `affiliate_export.py` only fails when a hung day is missing from GCS, not when an earlier night's copy exists. `tokped_common.py` no longer crashes when Chrome's URL is None.
 - **Product-traffic export (2026-11-10):** `run_product_traffic_daily.sh` (launchd `com.salesops.product-traffic-daily`,
   06:20) runs `product_traffic_export.py`: Seller Center > Analytics > Product analytics > Detail > By product > Export,
   one day at a time (the page ignores a single-day range in the URL, so the date picker's "Day" tab is driven), checks

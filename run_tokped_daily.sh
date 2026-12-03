@@ -64,6 +64,10 @@ if [[ "$status" == "OK" ]]; then
     fi
 fi
 
+# Catch-up for the OneDrive copy (2026-12-03): the export's own copy often can't write at night.
+# Best effort -- GCS/TikTok.parquet don't depend on it; run_product_traffic_daily.sh tries again at 06:20.
+"$PY" onedrive_sync_tiktok.py || echo "WARNING: OneDrive copy still behind (onedrive_sync_tiktok.py retries at 06:20)"
+
 mkdir -p "$ONEDRIVE_OUT" 2>/dev/null || true
 if [[ -d "$ONEDRIVE_OUT" ]]; then
     # A plain `>> file 2>/dev/null` doesn't actually suppress a redirection-
