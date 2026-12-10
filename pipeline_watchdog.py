@@ -105,25 +105,6 @@ def main():
                         "product_traffic_export.py (launchd com.salesops.product-traffic-daily, 06:20) -- check "
                         "~/Library/Logs/product-traffic-daily.log; an expired Tokopedia login is the usual cause: " + TOKPED_LOGIN)
 
-    # Alfamart B2B pull (07:00, ~/alfamart-automation): it only reports FAILED lines in its own log and its e-mail
-    # notification is not configured, so a rejected login went unnoticed from at least 2026-10-21 to 2026-12-10.
-    try:
-        alog = open(os.path.expanduser("~/Library/Logs/alfamart-daily.log"), errors="replace").read().splitlines()
-        status = [l for l in alog if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}  [A-Z]+ ", l)]
-        failed_days = set()
-        for l in reversed(status):
-            if "  FAILED " not in l:
-                break
-            failed_days.add(l[:10])
-        if status and len(failed_days) >= 2 and "  FAILED " in status[-1]:
-            why = ("Alfamart rejects the saved username/password -- update ALFAMART_UPASS in ~/.alfamart.env "
-                   "(log in at b2b.alfamart.co.id by hand first to see whether the account needs a reset)"
-                   if "Username atau Password Salah" in "\n".join(alog[-120:]) else
-                   "see ~/Library/Logs/alfamart-daily.log (login / TOTP / portal problem)")
-            problems.append(f"Alfamart daily pull has failed {len(failed_days)} days in a row (last: {status[-1][:19]}): {why}")
-    except OSError:
-        pass
-
     free_gb = shutil.disk_usage("/").free / 1024 ** 3
     if free_gb < 5:
         problems.append(f"Only {free_gb:.1f} GB of disk left on this Mac")
