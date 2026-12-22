@@ -112,6 +112,13 @@ return false;
 """
 
 
+# Exports started from the other order tabs are not named "All order-..." (the To-ship tab's is "Untuk Dikirim pesanan-...";
+# the others are unknown), so the split-export path uses variants that accept any "<name>-YYYY-MM-DD-HH:MM.<csv|xlsx>".
+_ANY_NAME = r"([^\n]*?-\d{4}-\d{2}-\d{2}-\d{2}:\d{2}\.(?:csv|xlsx))"
+ALL_ROWS_JS_ANY = ALL_ROWS_JS.replace(r"/^(All order-\d{4}-\d{2}-\d{2}-\d{2}:\d{2}\.csv)$/", "/^" + _ANY_NAME + "$/")
+CLICK_BY_NAME_JS_ANY = CLICK_BY_NAME_JS.replace(r"/(All order-\d{4}-\d{2}-\d{2}-\d{2}:\d{2}\.csv)/", "/" + _ANY_NAME + "/")
+
+
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--start", help="YYYY-MM-DD, defaults to 45 days before today")
@@ -383,6 +390,200 @@ def trigger_all_exports(driver, wait, dates):
     return triggered
 
 
+# ---- days over Tokopedia's 200K-orders-per-export cap (12 Dec 2026: 274,528 orders) -------------------------------
+# "Export a maximum of 200K orders at one time". A day above that never queues (no new history row) and, because
+# TikTok.parquet's build aborts on any missing day, one such day froze TikTok data for 11 days. Such a day is exported in
+# pieces -- one order-status tab (and, for Shipped, one status) at a time, each under the cap -- and the pieces are merged.
+# The merge is only accepted when the distinct Order IDs equal the "All" tab's order count for that day.
+EXPORT_CAP = 200_000
+SPLIT_TOLERANCE = 0.0002
+SPLIT_PIECES = [  # (tab data-log_click_for, status radio text or None, [(filter field, [options]), ...])
+    # 12 Dec 2026: Shipped/Delivered alone was ~190K orders and Tokopedia never finished generating it (>90 min), so it is cut
+    # by order channel and, for LIVE (140K), by shipping provider. Anything not covered shows up as a count mismatch below.
+    ("to_ship", None, []),
+    ("shipped", "In transit", []),
+    ("shipped", "Delivered", [("Order channel", ["Videos"])]),
+    ("shipped", "Delivered", [("Order channel", ["Product cards"])]),
+    ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["GoTo Logistics GTL", "J&T-MP", "J&T Cargo"])]),  # the providers other than J&T Express that have Delivered orders (12 Dec 2026); selecting all 13 returned 0
+    ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["J&T Express"])]),
+    ("completed", None, []),
+    ("pending", None, []),
+    ("cancellation", None, []),
+    ("fail_delivery", None, []),
+    # Selecting several providers at once only returned the first/last ones (68 orders instead of ~22K), so they go one by one.
+    ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["GoTo Logistics GTL"])]),
+    ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["J&T-MP"])]),
+    ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["J&T Cargo"])]),
+]
+
+
+def _orders_found(driver):
+    txt = driver.find_element(By.TAG_NAME, "body").text
+    m = re.search(r"([\d,]+) orders? found", txt)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def _select_filter_options(driver, field, options):
+    """Pick `options` in the Filters panel's `field` multi-select (placeholder text or label)."""
+    for opt in options:
+        el = driver.execute_script(
+            "const t=arguments[0]; const c=[...document.querySelectorAll('input,span,div')].filter(e=>e.offsetParent!==null && "
+            "((e.placeholder||'')===t || (e.children.length==0 && (e.textContent||'').trim()===t))); return c.length? c[0]:null", field)
+        if el is None:
+            raise RuntimeError(f"filter {field!r} not found")
+        driver.execute_script("arguments[0].scrollIntoView({block:'center'}); arguments[0].click()", el)
+        time.sleep(1.2)
+        ok = driver.execute_script(
+            "const o=[...document.querySelectorAll('[class*=option], [role=option]')].filter(e=>e.offsetParent!==null && "
+            "(e.innerText||'').trim()===arguments[0]); if(!o.length) return false; o[0].click(); return true", opt)
+        if not ok:
+            raise RuntimeError(f"option {opt!r} not found in filter {field!r}")
+        time.sleep(0.6)
+    driver.find_element(By.XPATH, "//*[text()='Filters']").click()  # close the dropdown
+    time.sleep(0.5)
+
+
+def _open_day_in_tab(driver, wait, day, tab_key, status, filters=()):
+    driver.get(ORDERS_URL)
+    time.sleep(3)
+    safe_click(driver, wait_clickable(driver, wait, (By.CSS_SELECTOR, f'div[data-log_click_for="{tab_key}"]')))
+    time.sleep(2)
+    safe_click(driver, wait_clickable(driver, wait, (By.XPATH, "//span[text()='Filter']")))
+    time.sleep(1.5)
+    if status:
+        ok = driver.execute_script(
+            "const r=[...document.querySelectorAll('.p-radio')].find(e=>(e.innerText||'').trim().startsWith(arguments[0]));"
+            "if(!r) return false; r.click(); return true;", status)
+        if not ok:
+            raise RuntimeError(f"status option {status!r} not found in the {tab_key} tab")
+    for field, options in filters:
+        _select_filter_options(driver, field, options)
+    if tab_key == "fail_delivery":  # this tab dates orders by "Time returned"; the day split is by "Time created"
+        driver.execute_script(
+            "const e=[...document.querySelectorAll('span,div')].find(x=>x.offsetParent!==null && x.children.length==0 && (x.textContent||'').trim()==='Time returned'); if(e) e.click()")
+        time.sleep(1)
+        ok = driver.execute_script(
+            "const o=[...document.querySelectorAll('[class*=option], [role=option], li')].filter(e=>e.offsetParent!==null && (e.innerText||'').trim()==='Time created'); if(!o.length) return false; o[0].click(); return true")
+        if not ok:
+            raise RuntimeError("could not switch the Failed delivery tab to 'Time created'")
+        time.sleep(0.8)
+    safe_click(driver, wait_clickable(driver, wait, (By.CSS_SELECTOR, 'input[placeholder="From"]')))
+    time.sleep(1)
+    navigate_to_target_month(driver, day)
+    cell = find_day_cell(driver, day)
+    safe_click(driver, cell)
+    time.sleep(0.3)
+    safe_click(driver, find_day_cell(driver, day) or cell)
+    time.sleep(0.5)
+    safe_click(driver, wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="apply"]')))
+    time.sleep(4)
+    return _orders_found(driver)
+
+
+OVERSIZE_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oversize_days.json")
+OVERSIZE_REFRESH_DAYS = 7  # a split day costs ~1.5 h of Tokopedia report generation, and its numbers settle after a week or two
+
+
+def _load_oversize_cache():
+    try:
+        return json.load(open(OVERSIZE_CACHE))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_oversize_cache(cache):
+    json.dump(cache, open(OVERSIZE_CACHE, "w"), indent=1, sort_keys=True)
+
+
+def export_oversize_day(driver, wait, day, run_dir, download_timeout=3600, piece_dir=None):
+    """Export `day` in pieces, merge them into run_dir/<day>.csv and return that file name. Raises unless the merged
+    file covers exactly the day's order count. Resumable: pieces.json in piece_dir records each piece's queued report and
+    downloaded file, so a rerun with the same piece_dir does not queue or download anything twice."""
+    import pandas as pd
+
+    total = _open_day_in_tab(driver, wait, day, "all", None)
+    print(f"{day:%Y-%m-%d}: {total} orders in the All tab -- over the {EXPORT_CAP:,} cap, exporting in pieces")
+    piece_dir = piece_dir or os.path.join(run_dir, f"_pieces_{day:%Y-%m-%d}")
+    os.makedirs(piece_dir, exist_ok=True)
+    state_path = os.path.join(piece_dir, "pieces.json")
+    state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+
+    def save():
+        json.dump(state, open(state_path, "w"), indent=1)
+
+    frames, last_minute = [], None
+    for i, (tab_key, status, filters) in enumerate(SPLIT_PIECES):
+        label = (tab_key + ('/' + status if status else '') + ''.join(f"/{f}={'+'.join(o) if len(o) < 4 else str(len(o)) + 'opts'}" for f, o in filters))
+        st = state.setdefault(label, {})
+        piece_path = os.path.join(piece_dir, f"{i}_{tab_key}_{(status or '').replace(' ', '')}.csv")  # index i keeps pieces distinct
+        if not (st.get("file") and os.path.exists(piece_path)):
+            if not st.get("name"):
+                n = _open_day_in_tab(driver, wait, day, tab_key, status, filters)
+                st["count"] = n
+                if not n:
+                    print(f"  {label}: 0 orders -- skipped")
+                    st["skipped"] = True
+                    save()
+                    continue
+                if n > EXPORT_CAP:
+                    raise RuntimeError(f"{day:%Y-%m-%d} piece {label} still has {n:,} orders (> {EXPORT_CAP:,})")
+                safe_click(driver, wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="export_entry"]')))
+                time.sleep(1.5)
+                before = {r["name"] for r in driver.execute_script(ALL_ROWS_JS_ANY)}
+                if last_minute == datetime.now().strftime("%H:%M"):  # report names only have minute resolution
+                    while datetime.now().strftime("%H:%M") == last_minute:
+                        time.sleep(1)
+                safe_click(driver, wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="export"]')))
+                name, deadline = None, time.time() + 40
+                while time.time() < deadline and not name:
+                    new = [r["name"] for r in driver.execute_script(ALL_ROWS_JS_ANY) if r["name"] not in before]
+                    name = new[0] if new else None
+                    time.sleep(0.5)
+                if not name:
+                    raise RuntimeError(f"{day:%Y-%m-%d} piece {label}: export did not queue")
+                last_minute = datetime.now().strftime("%H:%M")
+                st["name"] = name
+                save()
+                print(f"  {label}: {n:,} orders queued as {name}")
+            else:
+                print(f"  {label}: resuming report {st['name']}")
+                driver.get(ORDERS_URL)
+                time.sleep(3)
+            got, pend = download_ready_reports(driver, wait, {day: st["name"]}, run_dir, timeout=download_timeout,
+                                               rows_js=ALL_ROWS_JS_ANY, click_js=CLICK_BY_NAME_JS_ANY, refresh_every=150)
+            if pend:
+                raise RuntimeError(f"{day:%Y-%m-%d} piece {label} did not finish generating (report {st['name']} -- rerun to resume)")
+            os.rename(os.path.join(run_dir, got[day]), piece_path)
+            st["file"] = os.path.basename(piece_path)
+            save()
+        if st.get("skipped"):
+            continue
+        df = pd.read_csv(piece_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+        print(f"    {label}: {len(df):,} rows, {df['Order ID'].nunique():,} orders (page said {st.get('count'):,})")
+        frames.append(df)
+    # Pieces are exported minutes apart, so an order can change status in between (In transit -> Delivered) and show up
+    # in two pieces. Keep each order's rows from the LATEST piece only.
+    seen, kept = set(), []
+    for df in reversed(frames):
+        ids = set(df["Order ID"])
+        kept.append(df[~df["Order ID"].isin(seen)])
+        seen |= ids
+    merged = pd.concat(list(reversed(kept)), ignore_index=True).drop_duplicates()
+    got_orders = merged["Order ID"].nunique()
+    # Orders change status while the pieces are being exported (counts drift by tens of orders even inside one piece), so a
+    # shortfall of up to 0.02% (12 Dec 2026: 11 of 274,528) is accepted and logged; anything larger is a missing piece.
+    if got_orders < total * (1 - SPLIT_TOLERANCE) or got_orders > total * (1 + SPLIT_TOLERANCE):
+        raise RuntimeError(f"{day:%Y-%m-%d}: pieces cover {got_orders:,} orders but the All tab says {total:,} -- not using them "
+                           f"(pieces kept in {piece_dir})")
+    if got_orders != total:
+        print(f"{day:%Y-%m-%d}: NOTE pieces cover {got_orders:,} of {total:,} orders ({total - got_orders:+,} vs the All tab)")
+    target = f"{day:%Y-%m-%d}.csv"
+    merged.to_csv(os.path.join(run_dir, target), index=False, encoding="utf-8-sig")
+    shutil.rmtree(piece_dir, ignore_errors=True)
+    print(f"{day:%Y-%m-%d}: merged {len(merged):,} rows / {got_orders:,} orders -> {target}")
+    return target
+
+
 def _wait_for_expected_download(run_dir, expected_name, timeout=30):
     """Wait for the specific file this click should produce, not just "any
     new file" -- Tokopedia's own page can trigger unrelated downloads on its
@@ -413,7 +614,8 @@ def _wait_for_expected_download(run_dir, expected_name, timeout=30):
     return None
 
 
-def download_ready_reports(driver, wait, triggered_map, run_dir, timeout=480, poll_interval=8):
+def download_ready_reports(driver, wait, triggered_map, run_dir, timeout=480, poll_interval=8,
+                           rows_js=None, click_js=None, refresh_every=None):
     """Phase 2: poll the Export history list and download each day's report
     by its exact recorded filename as soon as that filename's Download button
     is enabled. Returns (downloaded, still_pending) where downloaded maps
@@ -444,10 +646,11 @@ def download_ready_reports(driver, wait, triggered_map, run_dir, timeout=480, po
     pending = dict(triggered_map)  # date -> report_name; shrinks as each completes
     downloaded = {}
     deadline = time.time() + timeout
+    last_reload = time.time()
 
     while pending and time.time() < deadline:
         try:
-            rows = {r["name"]: r["disabled"] for r in driver.execute_script(ALL_ROWS_JS)}
+            rows = {r["name"]: r["disabled"] for r in driver.execute_script(rows_js or ALL_ROWS_JS)}
         except Exception as e:
             print(f"WARNING: couldn't read export history rows: {e}")
             rows = {}
@@ -457,7 +660,7 @@ def download_ready_reports(driver, wait, triggered_map, run_dir, timeout=480, po
             if rows.get(report_name) is not False:
                 continue  # not seen yet, or still generating (disabled)
 
-            clicked = driver.execute_script(CLICK_BY_NAME_JS, report_name)
+            clicked = driver.execute_script(click_js or CLICK_BY_NAME_JS, report_name)
             if not clicked:
                 continue
             new_file = _wait_for_expected_download(run_dir, report_name, timeout=30)
@@ -479,6 +682,17 @@ def download_ready_reports(driver, wait, triggered_map, run_dir, timeout=480, po
 
         if pending and not matched_this_pass:
             time.sleep(poll_interval)
+            # The history list of a long-open page does not refresh by itself (12 Dec 2026: a finished report sat unseen for
+            # 27 min), so the split-export path reloads the page and reopens the panel every `refresh_every` seconds.
+            if refresh_every and time.time() - last_reload > refresh_every:
+                last_reload = time.time()
+                try:
+                    driver.get(ORDERS_URL)
+                    time.sleep(3)
+                    safe_click(driver, wait_clickable(driver, wait, (By.CSS_SELECTOR, 'button[data-log_click_for="export_entry"]')))
+                    time.sleep(2)
+                except Exception as e:
+                    print(f"WARNING: could not reload the export history: {e}")
 
     return downloaded, list(pending.keys())
 
@@ -611,6 +825,18 @@ def main():
         dates = list(generate_date_range(start_dt, end_dt))
         date_desc = f"{start_dt:%Y-%m-%d} .. {end_dt:%Y-%m-%d}"
 
+    # Days already exported in pieces within the last OVERSIZE_REFRESH_DAYS days are left alone (their merged file is in GCS).
+    oversize = _load_oversize_cache()
+    fresh_oversize = []
+    for d in dates:
+        k = d.strftime("%Y-%m-%d")
+        if k in oversize and (datetime.now().date() - datetime.strptime(oversize[k], "%Y-%m-%d").date()).days < OVERSIZE_REFRESH_DAYS:
+            fresh_oversize.append(d)
+    if fresh_oversize:
+        print(f"Skipping {len(fresh_oversize)} oversize day(s) exported in pieces within the last {OVERSIZE_REFRESH_DAYS} days: "
+              f"{', '.join(d.strftime('%Y-%m-%d') for d in fresh_oversize)}")
+        dates = [d for d in dates if d not in fresh_oversize]
+
     run_dir = os.path.join(EXPORTS_DIR, datetime.now().strftime("%Y-%m-%d_%H%M%S"))
     os.makedirs(run_dir, exist_ok=True)
 
@@ -629,11 +855,23 @@ def main():
         # can still pick up every day that was successfully queued.
         _save_pending_map(run_dir, triggered, list(triggered.keys()))
         downloaded, pending = download_ready_reports(driver, wait, triggered, run_dir, timeout=args.download_timeout)
+        # Days that would not queue because they are over the 200K-orders cap are exported in pieces instead.
+        for day in [d for d in dates if d not in triggered]:
+            try:
+                n = _open_day_in_tab(driver, wait, day, "all", None)
+                if n and n > EXPORT_CAP:
+                    downloaded[day] = export_oversize_day(driver, wait, day, run_dir)
+                    oversize[day.strftime("%Y-%m-%d")] = datetime.now().strftime("%Y-%m-%d")
+                    _save_oversize_cache(oversize)
+                else:
+                    print(f"{day:%Y-%m-%d}: {n} orders -- not over the cap, so the queue failure is something else")
+            except Exception as e:
+                print(f"WARNING: split export of {day:%Y-%m-%d} failed: {type(e).__name__}: {str(e)[:300]}")
     finally:
         driver.quit()
 
     _save_pending_map(run_dir, triggered, pending)
-    not_triggered = len(dates) - len(triggered)
+    not_triggered = len([d for d in dates if d not in triggered and d not in downloaded])
     _finish(run_dir, downloaded, pending, not_triggered=not_triggered)
 
 
