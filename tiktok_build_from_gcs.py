@@ -236,16 +236,21 @@ def main():
                "published_epoch": time.time(), "built_from": os.path.basename(exports[-1])},
               open(STATE, "w"))
 
-    # raw audit trail: the fresh per-day exports (best effort; the parquet is already published)
+    # raw audit trail: the fresh per-day exports (best effort; the parquet is already published).
+    # 2026-12-22: this used to upload only the newest run folder's files. After an 11-day stall the newest folder was a
+    # one-day manual run, so orders/ stayed at 12 Dec while the parquet was current. Now every date takes its file from the
+    # newest run that has it (that is exactly what `sources` already holds for local files).
     up = bad = 0
-    for f in sorted(os.listdir(exports[-1])):
-        if f.endswith(".csv") and os.path.getsize(os.path.join(exports[-1], f)) > 0:
-            try:
-                bucket.blob(ORDERS_PREFIX + f).upload_from_filename(os.path.join(exports[-1], f), timeout=600)
-                up += 1
-            except Exception as e:
-                bad += 1
-                log("raw upload failed", f, e)
+    for key, (kind, ref) in sorted(sources.items()):
+        if kind != "local" or os.path.getsize(ref) == 0:
+            continue
+        f = os.path.basename(ref)
+        try:
+            bucket.blob(ORDERS_PREFIX + f).upload_from_filename(ref, timeout=600)
+            up += 1
+        except Exception as e:
+            bad += 1
+            log("raw upload failed", f, e)
     log(f"raw CSVs uploaded {up}, failed {bad}")
 
     # keep the newest runs only: ~1GB per run, the disk is small
