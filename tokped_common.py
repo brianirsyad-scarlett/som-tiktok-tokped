@@ -104,27 +104,66 @@ def wait_clickable(driver, wait, locator):
     return wait.until(_predicate)
 
 
+def _driver_runs(path):
+    import subprocess
+    try:
+        r = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20)
+        return r.returncode == 0 and r.stdout.startswith("ChromeDriver")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _heal_driver(path):
+    """2026-12-23..28: macOS SIGKILLed the freshly downloaded chromedriver 159.0.8154.112 on every start (exit -9) while an
+    identical copy elsewhere ran fine, so every TikTok job died in 1-20 s for six nights. Replacing the file with a clean copy
+    (new inode, no quarantine/provenance flags) fixed it."""
+    import shutil
+    import subprocess
+    tmp = path + ".fresh"
+    try:
+        shutil.copy2(path, tmp)
+        subprocess.run(["xattr", "-c", tmp], capture_output=True, timeout=20)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        print(f"WARNING: could not re-copy {path}: {e}", flush=True)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return _driver_runs(path)
+
+
 def _chromedriver_path():
     """webdriver_manager asks googlechromelabs.github.io for the latest version on every start. On 2026-11-09 the
     Mac's DNS flapped for hours and every nightly export died right there ('Could not reach host. Are you
-    offline?'). If that lookup fails, fall back to the newest already-downloaded driver for Chrome's major version."""
+    offline?'). If that lookup fails, fall back to the newest already-downloaded driver for Chrome's major version.
+    Either way the driver must actually start (see _heal_driver); otherwise try older cached drivers of the same major."""
+    import glob
+    import subprocess
+    path, first_err = None, None
     try:
-        return ChromeDriverManager().install()
-    except Exception as first_err:  # noqa: BLE001
-        import glob
-        import subprocess
-        try:
-            out = subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--version"],
-                                 capture_output=True, text=True, timeout=20).stdout
-            major = out.strip().split()[-1].split(".")[0]
-        except Exception:  # noqa: BLE001
-            major = ""
-        cands = sorted(glob.glob(os.path.expanduser(f"~/.wdm/drivers/chromedriver/*/{major}.*/*/chromedriver")))
-        if not cands:
-            raise first_err
-        print(f"WARNING: could not look up the chromedriver version ({type(first_err).__name__}); "
-              f"using the cached {cands[-1]}", flush=True)
-        return cands[-1]
+        path = ChromeDriverManager().install()
+    except Exception as e:  # noqa: BLE001
+        first_err = e
+    if path and (_driver_runs(path) or _heal_driver(path)):
+        return path
+    try:
+        out = subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--version"],
+                             capture_output=True, text=True, timeout=20).stdout
+        major = out.strip().split()[-1].split(".")[0]
+    except Exception:  # noqa: BLE001
+        major = ""
+    cands = sorted(glob.glob(os.path.expanduser(f"~/.wdm/drivers/chromedriver/*/{major}.*/*/chromedriver")),
+                   key=lambda c: [int(x) if x.isdigit() else 0 for x in c.split("/")[-3].split(".")])
+    for c in reversed(cands):
+        if c != path and (_driver_runs(c) or _heal_driver(c)):
+            print(f"WARNING: using the cached chromedriver {c} "
+                  f"({'version lookup failed: ' + type(first_err).__name__ if first_err else 'the newest one would not start'})", flush=True)
+            return c
+    if first_err:
+        raise first_err
+    raise RuntimeError("no chromedriver that starts was found")
 
 
 def build_driver(download_dir=None):
