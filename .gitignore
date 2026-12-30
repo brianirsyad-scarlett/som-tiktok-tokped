@@ -13,3 +13,4 @@ __pycache__/
 *service-account*.json
 .DS_Store
 product_traffic_exports/
+oversize_pieces/

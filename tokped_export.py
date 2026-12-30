@@ -406,7 +406,8 @@ SPLIT_PIECES = [  # (tab data-log_click_for, status radio text or None, [(filter
     ("shipped", "Delivered", [("Order channel", ["Product cards"])]),
     ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["GoTo Logistics GTL", "J&T-MP", "J&T Cargo"])]),  # the providers other than J&T Express that have Delivered orders (12 Dec 2026); selecting all 13 returned 0
     ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["J&T Express"])]),
-    ("completed", None, []),
+    # "Completed" grows as deliveries settle (135K orders on 30 Dec 2026) and then never finishes generating either: by channel.
+    ("completed", None, [("Order channel", ["LIVE"])]),
     ("pending", None, []),
     ("cancellation", None, []),
     ("fail_delivery", None, []),
@@ -414,6 +415,8 @@ SPLIT_PIECES = [  # (tab data-log_click_for, status radio text or None, [(filter
     ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["GoTo Logistics GTL"])]),
     ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["J&T-MP"])]),
     ("shipped", "Delivered", [("Order channel", ["LIVE"]), ("Shipping provider", ["J&T Cargo"])]),
+    ("completed", None, [("Order channel", ["Videos"])]),
+    ("completed", None, [("Order channel", ["Product cards"])]),
 ]
 
 
@@ -481,6 +484,8 @@ def _open_day_in_tab(driver, wait, day, tab_key, status, filters=()):
 
 
 OVERSIZE_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oversize_days.json")
+PIECES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oversize_pieces")  # outside the run folder so the next night resumes
+PIECES_MAX_AGE_H = 48  # unfinished pieces older than this are thrown away and the split starts over
 OVERSIZE_REFRESH_DAYS = 7  # a split day costs ~1.5 h of Tokopedia report generation, and its numbers settle after a week or two
 
 
@@ -503,10 +508,15 @@ def export_oversize_day(driver, wait, day, run_dir, download_timeout=3600, piece
 
     total = _open_day_in_tab(driver, wait, day, "all", None)
     print(f"{day:%Y-%m-%d}: {total} orders in the All tab -- over the {EXPORT_CAP:,} cap, exporting in pieces")
-    piece_dir = piece_dir or os.path.join(run_dir, f"_pieces_{day:%Y-%m-%d}")
-    os.makedirs(piece_dir, exist_ok=True)
+    piece_dir = piece_dir or os.path.join(PIECES_DIR, f"{day:%Y-%m-%d}")
     state_path = os.path.join(piece_dir, "pieces.json")
     state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+    if state and time.time() - state.get("_started", 0) > PIECES_MAX_AGE_H * 3600:
+        print(f"  unfinished pieces are over {PIECES_MAX_AGE_H} h old -- starting over")
+        shutil.rmtree(piece_dir, ignore_errors=True)
+        state = {}
+    os.makedirs(piece_dir, exist_ok=True)
+    state.setdefault("_started", time.time())
 
     def save():
         json.dump(state, open(state_path, "w"), indent=1)
@@ -766,7 +776,7 @@ def _finish(run_dir, downloaded, pending, not_triggered=0):
     # Anything else sitting in run_dir is a report we did NOT ask for (e.g. an
     # unrelated report type, or a duplicate flushed alongside a real one) --
     # never copy those anywhere, and don't leave them cluttering local disk.
-    stray = [f for f in os.listdir(run_dir) if f not in downloaded.values() and f != TRIGGERED_MAP_FILENAME and not f.startswith(".")]
+    stray = [f for f in os.listdir(run_dir) if os.path.isfile(os.path.join(run_dir, f)) and f not in downloaded.values() and f != TRIGGERED_MAP_FILENAME and not f.startswith(".")]
     if stray:
         print(f"\nRemoving {len(stray)} file(s) not matching a requested day (not copied anywhere): {stray}")
         for f in stray:
@@ -847,6 +857,7 @@ def main():
     wait = WebDriverWait(driver, 20)
 
     triggered, downloaded, pending = {}, {}, []
+    kept_older = set()  # oversize days whose refresh failed but that already have a complete merged file in GCS
     try:
         ensure_logged_in(driver, wait, interactive=False)
         triggered = trigger_all_exports(driver, wait, dates)
@@ -867,11 +878,14 @@ def main():
                     print(f"{day:%Y-%m-%d}: {n} orders -- not over the cap, so the queue failure is something else")
             except Exception as e:
                 print(f"WARNING: split export of {day:%Y-%m-%d} failed: {type(e).__name__}: {str(e)[:300]}")
+                if day.strftime("%Y-%m-%d") in oversize:
+                    kept_older.add(day)
+                    print(f"  ({day:%Y-%m-%d}: keeping the complete copy exported on {oversize[day.strftime('%Y-%m-%d')]}; next run resumes)")
     finally:
         driver.quit()
 
     _save_pending_map(run_dir, triggered, pending)
-    not_triggered = len([d for d in dates if d not in triggered and d not in downloaded])
+    not_triggered = len([d for d in dates if d not in triggered and d not in downloaded and d not in kept_older])
     _finish(run_dir, downloaded, pending, not_triggered=not_triggered)
 
 
